@@ -1,5 +1,5 @@
 export type Page = "chat" | "history" | "explorer";
-export type Engine = "SQLite" | "PostgreSQL";
+export type Engine = "SQLite" | "PostgreSQL" | "BigQuery";
 export type Provider = "openai" | "google_genai" | "anthropic";
 export type HistoryFilter = "all" | "ok" | "err";
 export type AssistantMode = "agent" | "ask" | "explain";
@@ -12,6 +12,7 @@ export interface AppState {
   table_count: number;
   model: string;
   location: string;
+  region: string;
   using_environment_dsn: boolean;
   schemas: string;
   error: string | null;
@@ -91,6 +92,7 @@ export interface SafetyOptions {
 export interface ConnectionOptions extends SafetyOptions {
   engine: Engine;
   location: string;
+  region: string;
   schemas: string;
 }
 

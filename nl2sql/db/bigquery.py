@@ -5,6 +5,8 @@ the validator blocks DML/DDL, and IAM makes that guarantee hold even if it didn'
 """
 from __future__ import annotations
 
+import re
+
 from ..schema.model import Catalog, Column, Relationship, Table
 from .base import Database, DatabaseError, PlanInfo, QueryResult
 
@@ -14,11 +16,22 @@ class BigQueryDatabase(Database):
 
     def __init__(self, project: str, datasets: list[str], max_bytes_billed: int = 50 * 2**30,
                  location: str | None = None):
+        project_id = project.strip()
+        if not (
+            re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project_id)
+            or re.fullmatch(r"\d{6,20}", project_id)
+        ):
+            raise ValueError("Enter a valid BigQuery project ID.")
+        if any(not re.fullmatch(r"[A-Za-z0-9_]{1,1024}", dataset) for dataset in datasets):
+            raise ValueError("BigQuery dataset IDs may contain only letters, numbers, and underscores.")
+        if location and not re.fullmatch(r"[A-Za-z0-9-]{1,63}", location):
+            raise ValueError("Enter a valid BigQuery processing location.")
+
         from google.cloud import bigquery  # lazy: optional dependency
 
         self.bq = bigquery
-        self.client = bigquery.Client(project=project, location=location)
-        self.project = project
+        self.client = bigquery.Client(project=project_id, location=location)
+        self.project = project_id
         self.datasets = datasets
         self.max_bytes_billed = max_bytes_billed
 

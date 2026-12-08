@@ -528,7 +528,7 @@ function Workspace(props: {
       {!props.state?.connected && (
         <div className="connect-prompt">
           <span className="connect-prompt-icon"><Database size={18} /></span>
-          <div><strong>Connect a data source to get started</strong><p>Choose SQLite or PostgreSQL in Settings. Connections are read-only.</p></div>
+          <div><strong>Connect a data source to get started</strong><p>Choose SQLite, PostgreSQL, or BigQuery in Settings. Connections are read-only.</p></div>
           <Settings2 size={16} className="prompt-arrow" />
         </div>
       )}
@@ -823,7 +823,7 @@ function ExplorerPage(props: {
         {props.state?.connected && <span className="schema-badge"><Database size={13} />{props.state.dialect.toUpperCase()} · {props.schema.table_count} tables</span>}
       </PageIntro>
       {!props.state?.connected ? <div className="empty-state"><Database size={24} /><strong>No database connected</strong>
-        <p>Open Settings to connect a SQLite or PostgreSQL database.</p></div> : (
+        <p>Open Settings to connect SQLite, PostgreSQL, or BigQuery.</p></div> : (
         <>
           <div className="schema-metrics">
             <MetricCard icon={<Table2 size={16} />} label="Tables & views" value={props.schema.table_count.toLocaleString()} />
@@ -844,6 +844,7 @@ function ExplorerPage(props: {
               {!tables.length && <p className="empty-state compact">No matching tables.</p>}
             </div>
             {selectedTable && <TableDetails key={selectedTable.name} table={selectedTable}
+              dialect={props.schema.dialect} database={props.schema.database}
               onAsk={() => props.onAskTable(selectedTable.name)} />}
           </div>
         </>
@@ -852,14 +853,21 @@ function ExplorerPage(props: {
   );
 }
 
-function TableDetails(props: { table: TableInfo; onAsk: () => void }) {
+function TableDetails(props: {
+  table: TableInfo;
+  dialect: string;
+  database: string;
+  onAsk: () => void;
+}) {
   const [showRows, setShowRows] = useState(false);
   const [sample, setSample] = useState<QueryRecord | null>(null);
   const [busy, setBusy] = useState(false);
   const loadSample = async () => {
     setBusy(true);
     try {
-      setSample(await api.execute(`SELECT * FROM ${quoteIdentifierPath(props.table.name)} LIMIT 10`));
+      setSample(await api.execute(
+        `SELECT * FROM ${quoteIdentifierPath(props.table.name, props.dialect, props.database)} LIMIT 10`,
+      ));
       setShowRows(true);
     } catch (error) {
       setSample({
@@ -912,8 +920,12 @@ function TableDetails(props: { table: TableInfo; onAsk: () => void }) {
   );
 }
 
-function quoteIdentifierPath(name: string): string {
-  return name.split(".").map((part) => `"${part.replaceAll('"', '""')}"`).join(".");
+function quoteIdentifierPath(name: string, dialect: string, database: string): string {
+  const parts = name.split(".");
+  if (dialect === "bigquery") {
+    return `\`${[database, ...parts].map((part) => part.replaceAll("`", "\\`")).join(".")}\``;
+  }
+  return parts.map((part) => `"${part.replaceAll('"', '""')}"`).join(".");
 }
 
 function DataTable({ result }: { result: { columns: string[]; rows: unknown[][] } }) {
@@ -945,6 +957,7 @@ function SettingsDialog(props: {
   const [tab, setTab] = useState<SettingsTab>("connection");
   const [engine, setEngine] = useState<Engine>(props.state.engine);
   const [location, setLocation] = useState(props.state.location);
+  const [region, setRegion] = useState(props.state.region);
   const [schemas, setSchemas] = useState(props.state.schemas);
   const [provider, setProvider] = useState<Provider>(initialModel.provider);
   const [modelName, setModelName] = useState(initialModel.model);
@@ -997,6 +1010,7 @@ function SettingsDialog(props: {
       await props.onConnect({
         engine,
         location: location.trim(),
+        region: region.trim(),
         schemas: schemas.trim(),
         rowLimit,
         timeoutMs,
@@ -1087,10 +1101,18 @@ function SettingsDialog(props: {
         <form className="settings-content" onSubmit={handleSubmit}>
           {tab === "connection" && (
             <div className="settings-section">
-              <SectionHeading title="Database connection" detail="Credentials are kept in process memory and are never shown back." />
+              <SectionHeading title="Database connection" detail="Credentials stay on the server and are never sent back to the browser." />
               <label className="field-label">Database type
-                <select className="form-control" value={engine} onChange={(event) => setEngine(event.target.value as Engine)}>
+                <select className="form-control" value={engine} onChange={(event) => {
+                  const nextEngine = event.target.value as Engine;
+                  setEngine(nextEngine);
+                  setLocation(nextEngine === props.state.engine ? props.state.location : "");
+                  setSchemas(nextEngine === props.state.engine ? props.state.schemas : "");
+                  setRegion(nextEngine === props.state.engine ? props.state.region : "");
+                  setError("");
+                }}>
                   <option value="SQLite">SQLite file</option><option value="PostgreSQL">PostgreSQL / Supabase</option>
+                  <option value="BigQuery">Google BigQuery</option>
                 </select>
               </label>
               {engine === "SQLite" ? (
@@ -1099,7 +1121,7 @@ function SettingsDialog(props: {
                     placeholder="C:\data\analytics.sqlite" autoComplete="off" />
                   <small>Opens the selected SQLite file in read-only mode. Relative paths start at the project folder.</small>
                 </label>
-              ) : (
+              ) : engine === "PostgreSQL" ? (
                 <label className="field-label">Connection URI
                   <input className="form-control" type="password" value={location} onChange={(event) => setLocation(event.target.value)}
                     placeholder={props.state.connected && engine === props.state.engine
@@ -1112,11 +1134,26 @@ function SettingsDialog(props: {
                       ? "Leave blank to reuse the current connection. The URI is not sent back to the browser."
                       : "Use a read-only database role. URI is held in memory and redacted from errors."}</small>
                 </label>
+              ) : (
+                <>
+                  <label className="field-label">Google Cloud project ID
+                    <input className="form-control" value={location} onChange={(event) => setLocation(event.target.value)}
+                      placeholder="my-gcp-project" autoComplete="off" />
+                    <small>BigQuery uses Application Default Credentials on the machine running this app (for example, run <code>gcloud auth application-default login</code> there).</small>
+                  </label>
+                  <label className="field-label">Processing location <span className="optional-label">optional</span>
+                    <input className="form-control" value={region} onChange={(event) => setRegion(event.target.value)}
+                      placeholder="US, EU, or us-central1" autoComplete="off" />
+                    <small>Set this to match your BigQuery datasets’ location. Leave blank for the default.</small>
+                  </label>
+                </>
               )}
-              {engine === "PostgreSQL" && <label className="field-label">Schemas
+              {engine !== "SQLite" && <label className="field-label">{engine === "BigQuery" ? "Datasets" : "Schemas"}
                 <input className="form-control" value={schemas} onChange={(event) => setSchemas(event.target.value)}
-                  placeholder="public, analytics" autoComplete="off" />
-                <small>Comma-separated. Leave blank to inspect all accessible user schemas.</small>
+                  placeholder={engine === "BigQuery" ? "sales, analytics" : "public, analytics"} autoComplete="off" />
+                <small>{engine === "BigQuery"
+                  ? "Comma-separated dataset IDs to inspect. Use a read-only identity with BigQuery Data Viewer and Job User access."
+                  : "Comma-separated. Leave blank to inspect all accessible user schemas."}</small>
               </label>}
               <div className="connection-summary">
                 <span className={`status-dot ${props.state.connected ? "" : "inactive"}`} />

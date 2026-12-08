@@ -52,6 +52,7 @@ export const api = {
     post<AppState>("/api/connect", {
       engine: options.engine,
       location: options.location,
+      region: options.region,
       schemas: options.schemas,
       row_limit: options.rowLimit,
       statement_timeout_ms: options.timeoutMs,

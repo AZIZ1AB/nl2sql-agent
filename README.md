@@ -125,11 +125,26 @@ $env:NL2SQL_SQLITE = "C:\data\your-database.sqlite"
 $env:NL2SQL_DSN = "postgresql://user:password@host:5432/database"
 $env:NL2SQL_SCHEMAS = "public"
 
+# Or BigQuery (uses Google Application Default Credentials)
+$env:NL2SQL_BQ_PROJECT = "your-gcp-project"
+$env:NL2SQL_BQ_DATASETS = "sales,analytics"
+# Optional; set this when your datasets are outside the default US location.
+$env:NL2SQL_BQ_LOCATION = "EU"
+
 # Set the model and its provider key for natural-language queries
 $env:NL2SQL_MODEL = "google_genai:gemini-3.5-flash-lite"
 $env:GOOGLE_API_KEY = "your-key"
 python app.py
 ```
+
+For BigQuery, install the BigQuery dependency with `pip install -e ".[bigquery]"`,
+then configure Google Application Default Credentials on the machine running
+the app (for local development, `gcloud auth application-default login`). In
+Settings, choose **Google BigQuery**, enter the GCP project ID and comma-separated
+dataset IDs, and optionally set the processing location. The app does not accept
+or store service-account key files. Grant the ADC identity BigQuery Data Viewer
+on the selected datasets and BigQuery Job User on the project. Queries run
+read-only and are subject to the 50 GiB bytes-processed cap.
 
 The server binds to `127.0.0.1` only. PostgreSQL credentials and provider API
 keys entered in Settings are kept in process memory, not returned to the
@@ -137,8 +152,10 @@ browser or written into query history. Query history is held in server memory
 and is cleared when the app restarts or the database connection changes. The
 default web port is 8501; override it with `NL2SQL_WEB_PORT`.
 
-BigQuery: `nl2sql ask --bq-project my-proj --bq-datasets sales,crm --vector-dsn $PGVECTOR_DSN "..."`
-(schema docs live in any Postgres with pgvector; queries run on BigQuery under a `maximum_bytes_billed` cap).
+The BigQuery CLI is also available:
+`nl2sql ask --bq-project my-proj --bq-datasets sales,crm "your question"`.
+The web app keeps its schema index in memory; the CLI can optionally use
+`--vector-dsn` for a persistent pgvector index.
 
 ### SQLite demo (no Docker)
 

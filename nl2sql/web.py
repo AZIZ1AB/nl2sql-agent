@@ -202,6 +202,7 @@ class QueryService:
         self.history: list[dict] = []
         self.connection_error: str | None = None
         self.engine, self.location, self.schemas, self.model = self._defaults()
+        self.region = os.environ.get("NL2SQL_BQ_LOCATION", "")
         self.using_environment_dsn = self.engine == "PostgreSQL"
         self.api_key: str | None = None
         self.row_limit = 1000
@@ -211,13 +212,14 @@ class QueryService:
             default_path = Path(self.location)
             if not default_path.is_absolute():
                 default_path = self.root / default_path
-            if self.engine == "PostgreSQL" or default_path.is_file():
+            if self.engine in {"PostgreSQL", "BigQuery"} or default_path.is_file():
                 try:
                     self.connect(
                         self.engine,
                         self.location,
                         self.schemas,
                         self.model,
+                        region=self.region,
                         api_key=os.environ.get(_provider_key_env(self.model)),
                     )
                 except Exception as exc:
@@ -231,6 +233,10 @@ class QueryService:
         model = os.environ.get("NL2SQL_MODEL", "openai:gpt-4.1")
         if dsn:
             return "PostgreSQL", "", schemas, model
+        project = os.environ.get("NL2SQL_BQ_PROJECT", "")
+        if project:
+            datasets = os.environ.get("NL2SQL_BQ_DATASETS", "")
+            return "BigQuery", project, datasets, model
         return "SQLite", sqlite_path, schemas, model
 
     def _secrets(self) -> list[str]:
@@ -252,9 +258,10 @@ class QueryService:
         api_key: str | None = None,
         row_limit: int = 1000,
         statement_timeout_ms: int = 30_000,
+        region: str = "",
     ) -> dict:
-        if engine not in {"SQLite", "PostgreSQL"}:
-            raise ValueError("Choose SQLite or PostgreSQL.")
+        if engine not in {"SQLite", "PostgreSQL", "BigQuery"}:
+            raise ValueError("Choose SQLite, PostgreSQL, or BigQuery.")
         if not isinstance(verify_joins, bool):
             raise ValueError("Verify inferred joins must be true or false.")
         provider, model = _validate_model(model)
@@ -268,6 +275,7 @@ class QueryService:
         schema_names = [name.strip() for name in schemas.split(",") if name.strip()] or None
         db: Database
         using_environment_dsn = False
+        stored_region = ""
         if engine == "SQLite":
             path = Path(location).expanduser()
             if not path.is_absolute():
@@ -279,7 +287,7 @@ class QueryService:
             db = _sqlite_adapter(conn)
             label = path.stem
             stored_location = str(path)
-        else:
+        elif engine == "PostgreSQL":
             use_existing = (
                 not location.strip() and self.engine == "PostgreSQL"
                 and self.workspace is not None and bool(self.location)
@@ -293,6 +301,34 @@ class QueryService:
             db = PostgresDatabase(dsn)
             label = "PostgreSQL"
             stored_location = ""
+        else:
+            use_existing = (
+                not location.strip() and self.engine == "BigQuery"
+                and self.workspace is not None and bool(self.location)
+            )
+            project = (
+                location.strip()
+                or (self.location if use_existing else os.environ.get("NL2SQL_BQ_PROJECT", ""))
+            )
+            dataset_value = (
+                schemas.strip()
+                or (self.schemas if use_existing else os.environ.get("NL2SQL_BQ_DATASETS", ""))
+            )
+            dataset_names = [name.strip() for name in dataset_value.split(",") if name.strip()]
+            if not project:
+                raise ValueError("Enter a BigQuery project ID or configure NL2SQL_BQ_PROJECT.")
+            if not dataset_names:
+                raise ValueError("Enter one or more BigQuery dataset IDs.")
+            stored_region = region.strip() or (
+                self.region if use_existing else os.environ.get("NL2SQL_BQ_LOCATION", "")
+            )
+            from .db.bigquery import BigQueryDatabase
+
+            db = BigQueryDatabase(project, dataset_names, location=stored_region or None)
+            label = project
+            stored_location = project
+            schemas = ",".join(dataset_names)
+            schema_names = dataset_names
 
         try:
             settings = Settings(
@@ -332,6 +368,7 @@ class QueryService:
             self.engine = engine
             self.location = stored_location or (dsn if engine == "PostgreSQL" else "")
             self.schemas = schemas
+            self.region = stored_region
             self.model = model
             self.api_key = new_workspace.api_key
             self.using_environment_dsn = using_environment_dsn
@@ -414,7 +451,8 @@ class QueryService:
                 "dialect": workspace.catalog.dialect if workspace else "",
                 "table_count": len(workspace.catalog) if workspace else 0,
                 "model": workspace.model if workspace else self.model,
-                "location": self.location if self.engine == "SQLite" else "",
+                "location": self.location if self.engine in {"SQLite", "BigQuery"} else "",
+                "region": self.region if self.engine == "BigQuery" else "",
                 "using_environment_dsn": self.using_environment_dsn,
                 "schemas": self.schemas or "",
                 "error": self.connection_error,
@@ -871,6 +909,7 @@ def _make_handler(service: QueryService):
                         engine=str(payload.get("engine", "")),
                         location=str(payload.get("location", "")),
                         schemas=str(payload.get("schemas", "")),
+                        region=str(payload.get("region", "")),
                         model=str(payload.get("model", service.model)),
                         verify_joins=payload.get("verify_joins", False),
                         api_key=str(payload["api_key"]) if payload.get("api_key") else None,

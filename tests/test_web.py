@@ -6,9 +6,11 @@ import pytest
 from nl2sql.agent.llm import LangChainLLM, ScriptedLLM
 from nl2sql.agent.pipeline import NL2SQL
 from nl2sql.config import Settings
+from nl2sql.db import bigquery as bigquery_module
 from nl2sql.retrieval.embeddings import HashingEmbedder
 from nl2sql.retrieval.retriever import SchemaRetriever
 from nl2sql.retrieval.store import InMemoryStore
+from nl2sql.schema.model import Catalog
 from nl2sql.web import (
     ActiveWorkspace,
     QueryService,
@@ -203,3 +205,72 @@ def test_sqlite_web_connection_is_read_only(tmp_path):
 
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         service.workspace.db.conn.execute("INSERT INTO sample DEFAULT VALUES")
+
+
+def test_bigquery_connection_uses_project_datasets_and_location(monkeypatch):
+    class FakeBigQueryDatabase:
+        dialect = "bigquery"
+
+        def __init__(self, project, datasets, location=None):
+            self.project = project
+            self.datasets = datasets
+            self.location = location
+
+    monkeypatch.setattr(bigquery_module, "BigQueryDatabase", FakeBigQueryDatabase)
+    monkeypatch.setattr(
+        "nl2sql.web.build_catalog",
+        lambda db, **_kwargs: Catalog([], dialect=db.dialect),
+    )
+    service = QueryService(auto_connect=False)
+
+    state = service.connect(
+        "BigQuery",
+        "my-gcp-project",
+        "sales, analytics",
+        region="EU",
+    )
+
+    assert state["connected"]
+    assert state["engine"] == "BigQuery"
+    assert state["database"] == "my-gcp-project"
+    assert state["location"] == "my-gcp-project"
+    assert state["region"] == "EU"
+    assert state["schemas"] == "sales,analytics"
+    assert service.workspace.db.datasets == ["sales", "analytics"]
+    assert service.workspace.db.location == "EU"
+
+
+def test_bigquery_connection_requires_at_least_one_dataset():
+    service = QueryService(auto_connect=False)
+
+    with pytest.raises(ValueError, match="one or more BigQuery dataset IDs"):
+        service.connect("BigQuery", "my-gcp-project")
+
+
+@pytest.mark.parametrize(
+    ("project", "datasets", "location", "message"),
+    [
+        ("bad project", ["sales"], None, "project ID"),
+        ("my-gcp-project", ["sales; SELECT 1"], None, "dataset IDs"),
+        ("my-gcp-project", ["sales"], "EU West", "processing location"),
+    ],
+)
+def test_bigquery_identifiers_are_validated_before_client_creation(
+    project, datasets, location, message
+):
+    with pytest.raises(ValueError, match=message):
+        bigquery_module.BigQueryDatabase(project, datasets, location=location)
+
+
+def test_bigquery_environment_defaults_are_exposed_without_credentials(monkeypatch, tmp_path):
+    monkeypatch.delenv("NL2SQL_DSN", raising=False)
+    monkeypatch.setenv("NL2SQL_BQ_PROJECT", "my-gcp-project")
+    monkeypatch.setenv("NL2SQL_BQ_DATASETS", "sales,analytics")
+    monkeypatch.setenv("NL2SQL_BQ_LOCATION", "EU")
+
+    state = QueryService(root=tmp_path, auto_connect=False).state()
+
+    assert state["engine"] == "BigQuery"
+    assert state["location"] == "my-gcp-project"
+    assert state["schemas"] == "sales,analytics"
+    assert state["region"] == "EU"
