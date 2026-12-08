@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nl2sql-agent"
+version = "0.1.0"
+description = "Self-correcting natural-language-to-SQL over large, undocumented schemas (SQLGlot + pgvector + LangChain)"
+requires-python = ">=3.10"
+dependencies = ["sqlglot>=25.0", "rich>=13.7"]
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.1"]
+bigquery = ["google-cloud-bigquery>=3.20"]
+langchain = ["langchain>=0.3.9", "langchain-core>=0.3", "langgraph>=0.2"]
+openai = ["langchain-openai>=0.2"]
+anthropic = ["langchain-anthropic>=0.3"]
+dev = ["pytest>=8"]
+all = ["nl2sql-agent[postgres,bigquery,langchain,openai,anthropic,dev]"]
+
+[project.scripts]
+nl2sql = "nl2sql.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["nl2sql*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
