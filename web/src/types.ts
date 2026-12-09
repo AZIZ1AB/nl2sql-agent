@@ -2,7 +2,7 @@ export type Page = "chat" | "history" | "explorer";
 export type Engine = "SQLite" | "PostgreSQL" | "BigQuery";
 export type Provider = "openai" | "google_genai" | "anthropic";
 export type HistoryFilter = "all" | "ok" | "err";
-export type AssistantMode = "agent" | "ask" | "explain";
+export type AssistantMode = "agent" | "langchain_agent" | "ask" | "explain";
 
 export interface AppState {
   connected: boolean;

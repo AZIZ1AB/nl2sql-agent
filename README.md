@@ -39,8 +39,8 @@ with a bounded self-correction loop. PostgreSQL and BigQuery (SQLite for tests).
 
 ## Two ways to run it
 
-- **`NL2SQL` pipeline** (`agent/pipeline.py`): deterministic state machine, bounded attempts, full trace. Use it for production and evaluation.
-- **LangChain agent** (`agent/lc_agent.py`): follows LangChain's SQL-agent loop (find tables → get schema → check query → run → rewrite on error) with stronger tools: `search_schema`, `describe_tables`, `check_sql`, `run_sql`. Uses `langchain.agents.create_agent` (≥1.0), falling back to `langgraph.prebuilt.create_react_agent`.
+- **`NL2SQL` pipeline** (`agent/pipeline.py`): deterministic state machine, bounded attempts, full trace. Select **NL2SQL pipeline** in the web composer or use the CLI's `ask` / `chat` commands.
+- **LangChain agent** (`agent/lc_agent.py`): follows a tool-calling SQL-agent loop (find tables → get schema → check query → run → rewrite on error) with `search_schema`, `describe_tables`, `check_sql`, and `run_sql` tools. Select **LangChain agent** in the web composer or use the CLI's `agent` command. Requires a model that supports tool calling. Uses `langchain.agents.create_agent` (≥1.0), falling back to `langgraph.prebuilt.create_react_agent`.
 
 ## Quick start
 
@@ -93,20 +93,25 @@ python app.py
 
 Then open http://127.0.0.1:8501. The app shows live schema metadata, query
 results, and process-local history from the connected database (not sample UI
-data). Use **Settings** to connect a SQLite file or PostgreSQL URI and choose
-the AI provider/model. SQLite files and PostgreSQL transactions are read-only;
-manual SQL is validated before execution.
+data). Use **Settings** to connect a SQLite file, PostgreSQL URI, or BigQuery project
+and choose the AI provider/model. Database access is read-only; manual SQL is
+validated before execution.
 
-The composer mode menu offers:
+The composer mode menu lets you choose how a question is handled:
 
-- **Agent** — generates SQL, validates it, and runs it read-only.
+- **NL2SQL pipeline** — the deterministic pipeline generates SQL, validates
+  and plans it, then executes read-only with a bounded repair loop.
+- **LangChain agent** — a tool-calling agent chooses when to search and inspect
+  schema, validate SQL, and run a query. It requires a model that supports tool
+  calling; its database tools independently enforce read-only validation,
+  planning, cost limits, timeouts, and row limits.
 - **Ask** — answers questions from the retrieved schema without running SQL.
 - **Explain** — explains pasted SQL in plain English without running it. Use
   Ctrl+Enter to submit multi-line SQL.
 - The chat composer stays docked at the bottom while the conversation scrolls.
-  **Stop** cancels the active request and prevents Agent from proceeding to SQL
-  execution once its current model call returns; model-provider calls are not
-  streamed and cannot be interrupted mid-generation.
+  **Stop** prevents either agent mode from starting later tool/query steps once
+  the current model call returns; an in-progress model-provider call cannot be
+  interrupted mid-generation.
 
 SQL validation checks syntax, schema references, read-only safety, and whether
 the database can plan the query; it cannot guarantee that a query matches the

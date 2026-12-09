@@ -4,6 +4,7 @@ import {
   ArrowDownToLine,
   ArrowRight,
   ArrowUp,
+  Bot,
   Check,
   CheckCheck,
   ChevronDown,
@@ -100,7 +101,8 @@ const ASSISTANT_MODES: {
   description: string;
   icon: typeof Sparkles;
 }[] = [
-  { value: "agent", label: "Agent", description: "Generate, validate, and run SQL", icon: Sparkles },
+  { value: "agent", label: "NL2SQL pipeline", description: "Fixed flow: generate, validate, and run SQL", icon: Sparkles },
+  { value: "langchain_agent", label: "LangChain agent", description: "Choose tools to inspect, validate, and run SQL", icon: Bot },
   { value: "ask", label: "Ask", description: "Answer questions about your schema", icon: CircleHelp },
   { value: "explain", label: "Explain", description: "Explain a SQL query in plain English", icon: FileCode2 },
 ];
@@ -510,8 +512,9 @@ function Workspace(props: {
     <section className="workspace-view">
       <div className="page-heading">
         <div className="eyebrow"><span className="eyebrow-dot" />{props.mode === "agent"
-          ? "YOUR DATABASE, IN PLAIN LANGUAGE"
-          : props.mode === "ask" ? "ASK ABOUT YOUR SCHEMA" : "UNDERSTAND A SQL QUERY"}</div>
+          ? "NL2SQL PIPELINE"
+          : props.mode === "langchain_agent" ? "LANGCHAIN TOOL-CALLING AGENT"
+            : props.mode === "ask" ? "ASK ABOUT YOUR SCHEMA" : "UNDERSTAND A SQL QUERY"}</div>
         <div className="heading-row">
           <div>
             <h1>{record?.question ?? "Ask your database"}</h1>
@@ -605,7 +608,9 @@ function Workspace(props: {
                 ? "Paste a SQL query to explain…"
                 : props.mode === "ask"
                   ? "Ask about tables, columns, or relationships…"
-                  : "Ask a question about your data…"}
+                  : props.mode === "langchain_agent"
+                    ? "Ask a question; the agent will inspect your schema and tools…"
+                    : "Ask a question about your data…"}
               rows={props.mode === "explain" ? 4 : 2}
               maxLength={4000} disabled={props.busy}
               aria-label={props.mode === "explain" ? "SQL query to explain" : "Question for the database"} />
@@ -646,7 +651,9 @@ function Workspace(props: {
                   </button>
                 ) : (
                   <button className="send-button" disabled={!question.trim() || props.busy}
-                    aria-label={props.mode === "explain" ? "Explain SQL query" : props.mode === "ask" ? "Ask about schema" : "Run question"}>
+                    aria-label={props.mode === "explain" ? "Explain SQL query"
+                      : props.mode === "ask" ? "Ask about schema"
+                        : props.mode === "langchain_agent" ? "Run LangChain agent" : "Run question"}>
                     {props.busy ? <LoaderCircle className="spin" size={16} /> : <ArrowUp size={17} />}
                   </button>
                 )}

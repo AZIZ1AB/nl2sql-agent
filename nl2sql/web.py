@@ -117,6 +117,22 @@ def _result_json(result: QueryResult | None) -> dict | None:
     }
 
 
+def _agent_response_text(response: Any) -> str:
+    messages = response.get("messages", []) if isinstance(response, dict) else []
+    for message in reversed(messages):
+        if getattr(message, "type", None) not in {"ai", "assistant"}:
+            continue
+        content = getattr(message, "content", "")
+        if isinstance(content, list):
+            content = "".join(
+                block.get("text", "") if isinstance(block, dict) else str(block)
+                for block in content
+            )
+        if isinstance(content, str) and content.strip():
+            return content.strip()
+    return ""
+
+
 def _safe_error(exc: Exception, secrets: list[str]) -> str:
     message = str(exc)
     for secret in secrets:
@@ -522,11 +538,11 @@ class QueryService:
         question = question.strip()
         if not question or len(question) > 4000:
             raise ValueError("Enter a question of 1–4000 characters.")
-        if mode not in {"agent", "ask", "explain"}:
-            raise ValueError("Choose Agent, Ask, or Explain mode.")
+        if mode not in {"agent", "langchain_agent", "ask", "explain"}:
+            raise ValueError("Choose NL2SQL pipeline, LangChain agent, Ask, or Explain mode.")
         if cancelled and cancelled():
             return self._cancelled_record(question, mode)
-        if mode != "agent":
+        if mode in {"ask", "explain"}:
             return self._assist(question, mode, cancelled)
         started = time.monotonic()
         with self._lock:
@@ -536,35 +552,73 @@ class QueryService:
             key_name = _missing_provider_key(workspace.model)
             if key_name and not workspace.api_key:
                 return self._failed_record(
-                    question, f"Set {key_name} in the environment before running queries.", started
+                    question, f"Set {key_name} in the environment before running queries.",
+                    started, mode=mode,
                 )
             try:
-                if workspace.pipeline is None:
+                if mode == "langchain_agent":
+                    from .agent.lc_agent import build_agent
+
                     kwargs = _llm_key_kwargs(workspace.model, workspace.api_key)
                     if not workspace.model.startswith("google_genai:"):
                         kwargs["temperature"] = 0
                     llm = LangChainLLM.from_name(workspace.model, **kwargs)
-                    workspace.pipeline = NL2SQL(
-                        workspace.db, workspace.catalog, workspace.retriever, llm, workspace.settings
+                    trace: dict[str, Any] = {}
+                    agent = build_agent(
+                        llm.model,
+                        workspace.db,
+                        workspace.catalog,
+                        workspace.retriever,
+                        workspace.settings,
+                        cancelled=cancelled,
+                        trace=trace,
                     )
-                answer = workspace.pipeline.ask(question, cancelled=cancelled)
-                if cancelled and cancelled():
-                    return self._cancelled_record(question, mode)
-                record = self._record(
-                    question=question,
-                    sql=answer.sql,
-                    success=answer.success,
-                    message=answer.message,
-                    result=answer.result,
-                    warnings=answer.warnings,
-                    attempts=[attempt.stage for attempt in answer.attempts],
-                    tables=answer.tables,
-                    started=started,
-                )
+                    response = agent.invoke({"messages": [{"role": "user", "content": question}]})
+                    if cancelled and cancelled():
+                        return self._cancelled_record(question, mode)
+                    answer = _agent_response_text(response)
+                    if not answer:
+                        raise RuntimeError("The LangChain agent returned no final answer.")
+                    record = self._record(
+                        question=question,
+                        sql=trace.get("sql"),
+                        success=trace.get("execution_success") is not False,
+                        message=answer,
+                        result=trace.get("result"),
+                        warnings=trace.get("warnings", []),
+                        attempts=trace.get("attempts", []),
+                        tables=trace.get("tables", []),
+                        started=started,
+                        mode=mode,
+                    )
+                else:
+                    if workspace.pipeline is None:
+                        kwargs = _llm_key_kwargs(workspace.model, workspace.api_key)
+                        if not workspace.model.startswith("google_genai:"):
+                            kwargs["temperature"] = 0
+                        llm = LangChainLLM.from_name(workspace.model, **kwargs)
+                        workspace.pipeline = NL2SQL(
+                            workspace.db, workspace.catalog, workspace.retriever, llm, workspace.settings
+                        )
+                    answer = workspace.pipeline.ask(question, cancelled=cancelled)
+                    if cancelled and cancelled():
+                        return self._cancelled_record(question, mode)
+                    record = self._record(
+                        question=question,
+                        sql=answer.sql,
+                        success=answer.success,
+                        message=answer.message,
+                        result=answer.result,
+                        warnings=answer.warnings,
+                        attempts=[attempt.stage for attempt in answer.attempts],
+                        tables=answer.tables,
+                        started=started,
+                        mode=mode,
+                    )
             except Exception as exc:
                 message = _safe_error(exc, self._secrets())
-                log.error("Natural-language query failed: %s", message)
-                return self._failed_record(question, message, started)
+                log.error("%s query failed: %s", mode, message)
+                return self._failed_record(question, message, started, mode=mode)
             return self._save(record)
 
     def _assist(
@@ -716,7 +770,12 @@ class QueryService:
             return self._save(record)
 
     def _failed_record(
-        self, question: str, message: str, started: float, sql: str | None = None
+        self,
+        question: str,
+        message: str,
+        started: float,
+        sql: str | None = None,
+        mode: str = "agent",
     ) -> dict:
         return self._save(self._record(
             question=question,
@@ -728,6 +787,7 @@ class QueryService:
             attempts=[],
             tables=[],
             started=started,
+            mode=mode,
         ))
 
     def _record(

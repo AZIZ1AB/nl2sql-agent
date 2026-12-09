@@ -1,5 +1,7 @@
 import sqlite3
+import sys
 import threading
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -7,6 +9,7 @@ from nl2sql.agent.llm import LangChainLLM, ScriptedLLM
 from nl2sql.agent.pipeline import NL2SQL
 from nl2sql.config import Settings
 from nl2sql.db import bigquery as bigquery_module
+from nl2sql.db.base import PlanInfo, QueryResult
 from nl2sql.retrieval.embeddings import HashingEmbedder
 from nl2sql.retrieval.retriever import SchemaRetriever
 from nl2sql.retrieval.store import InMemoryStore
@@ -121,6 +124,116 @@ def test_natural_language_web_query_runs_pipeline_against_database(db, catalog):
     assert record["attempts"] == ["ok"]
 
 
+def test_langchain_agent_mode_invokes_tools_and_records_query_result(db, catalog, monkeypatch):
+    service = make_service(db, catalog)
+    model = object()
+    monkeypatch.setattr(
+        LangChainLLM,
+        "from_name",
+        lambda _name, **_kwargs: SimpleNamespace(model=model),
+    )
+    agent_calls = {}
+
+    class FakeAgent:
+        def invoke(self, payload):
+            agent_calls["payload"] = payload
+            agent_calls["trace"]["sql"] = "SELECT rgn_nm FROM rgn_ref"
+            agent_calls["trace"]["result"] = QueryResult(["rgn_nm"], [("North",)])
+            agent_calls["trace"]["attempts"] = ["search_schema", "check_sql", "run_sql"]
+            agent_calls["trace"]["tables"] = ["main.rgn_ref"]
+            return {"messages": [
+                SimpleNamespace(type="ai", content="The query returned North.")
+            ]}
+
+    def fake_build_agent(received_model, _db, _catalog, _retriever, _settings, **kwargs):
+        assert received_model is model
+        agent_calls["trace"] = kwargs["trace"]
+        agent_calls["cancelled"] = kwargs["cancelled"]
+        return FakeAgent()
+
+    monkeypatch.setattr("nl2sql.agent.lc_agent.build_agent", fake_build_agent)
+
+    record = service.run_mode("List regions", "langchain_agent")
+
+    assert record["success"]
+    assert record["mode"] == "langchain_agent"
+    assert record["message"] == "The query returned North."
+    assert record["sql"] == "SELECT rgn_nm FROM rgn_ref"
+    assert record["result"]["rows"] == [["North"]]
+    assert record["attempts"] == ["search_schema", "check_sql", "run_sql"]
+    assert agent_calls["payload"]["messages"][0]["content"] == "List regions"
+
+
+def test_langchain_agent_mode_preserves_mode_on_failure(db, catalog, monkeypatch):
+    service = make_service(db, catalog)
+    monkeypatch.setattr(
+        LangChainLLM,
+        "from_name",
+        lambda _name, **_kwargs: SimpleNamespace(model=object()),
+    )
+
+    class FailedAgent:
+        def invoke(self, _payload):
+            raise RuntimeError("agent failed")
+
+    monkeypatch.setattr(
+        "nl2sql.agent.lc_agent.build_agent",
+        lambda *_args, **_kwargs: FailedAgent(),
+    )
+
+    record = service.run_mode("List regions", "langchain_agent")
+
+    assert not record["success"]
+    assert record["mode"] == "langchain_agent"
+    assert record["message"] == "agent failed"
+
+
+def test_langchain_agent_tools_enforce_scan_budget_and_cancellation(
+    catalog, monkeypatch
+):
+    tools_module = ModuleType("langchain_core.tools")
+    tools_module.tool = lambda function: function
+    package_module = ModuleType("langchain_core")
+    package_module.__path__ = []
+    package_module.tools = tools_module
+    monkeypatch.setitem(sys.modules, "langchain_core", package_module)
+    monkeypatch.setitem(sys.modules, "langchain_core.tools", tools_module)
+    calls = []
+
+    class FakeDatabase:
+        dialect = "bigquery"
+
+        def explain(self, _sql):
+            return PlanInfo(bytes_processed=2 * 2**30)
+
+        def execute(self, *_args, **_kwargs):
+            calls.append("execute")
+            return QueryResult(["value"], [(1,)])
+
+    from nl2sql.agent.lc_agent import build_tools
+    from nl2sql.retrieval.retriever import SchemaRetriever
+    from nl2sql.retrieval.store import InMemoryStore
+
+    retriever = SchemaRetriever(catalog, InMemoryStore(), HashingEmbedder())
+    settings = Settings(dialect="bigquery", max_bytes_scanned=2**30)
+    trace = {}
+    _, _, _, run_sql = build_tools(
+        FakeDatabase(), catalog, retriever, settings, trace=trace
+    )
+
+    refusal = run_sql("SELECT rgn_nm FROM rgn_ref")
+
+    assert refusal.startswith("REFUSED:")
+    assert calls == []
+    assert trace["execution_success"] is False
+
+    cancelled_tools = build_tools(
+        FakeDatabase(), catalog, retriever, settings, cancelled=lambda: True
+    )
+    assert cancelled_tools[3]("SELECT rgn_nm FROM rgn_ref").startswith("Stopped")
+    assert calls == []
+
+
 @pytest.mark.parametrize(
     ("mode", "input_text", "answer", "expected_prompt"),
     [
@@ -152,7 +265,7 @@ def test_assistant_modes_return_text_without_running_sql(
 def test_assistant_mode_rejects_unknown_mode(db, catalog):
     service = make_service(db, catalog)
 
-    with pytest.raises(ValueError, match="Agent, Ask, or Explain"):
+    with pytest.raises(ValueError, match="NL2SQL pipeline"):
         service.run_mode("question", "unknown")
 
 
